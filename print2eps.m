@@ -118,6 +118,7 @@ function print2eps(name, fig, export_options, varargin)
 % 12/09/25: Fixed error in case of escaped tex/latex chars in Title (issue #407)
 % 16/10/25: Fixed error in case of latex-format axes title (issue #409)
 % 02/06/26: Added an optional silent option to suppress warnings (default=false)
+% 01/01/27: Fixed PDF cropping into axes labels in R2026a: crop from a Ghostscript render of the EPS
 %}
 
     options = {'-loose'};
@@ -554,12 +555,25 @@ function print2eps(name, fig, export_options, varargin)
         % 2. Create a bitmap image and use crop_borders to create the relative
         %    bb with respect to the PageBoundingBox
         drawnow; pause(0.05);  % avoid unintended cropping (issue #318)
-        [A, bcol] = print2array(fig, 1, renderer);
-        [aa, aa, aa, bb_rel] = crop_borders(A, bcol, bb_padding, crop_amounts); %#ok<ASGLU>
-        if any(bb_rel>1) || any(bb_rel<=0) || bb_rel(2)>0.15 % invalid cropping - retry after prolonged pause
-            pause(0.15);  % avoid unintended cropping (issues #350, #351)
+        % For PDF output (which needs Ghostscript anyway), use a render of
+        % the EPS itself: in R2026a, the vector output places tick labels
+        % and axes labels further out than the figure bitmap does, so a
+        % bitmap-based bounding box cuts them off
+        A = [];
+        try use_gs = export_options.pdf; catch, use_gs = false; end
+        if use_gs
+            A = eps2array(fstrm);
+        end
+        if ~isempty(A)
+            [aa, aa, aa, bb_rel] = crop_borders(A, [], bb_padding, crop_amounts); %#ok<ASGLU>
+        else
             [A, bcol] = print2array(fig, 1, renderer);
             [aa, aa, aa, bb_rel] = crop_borders(A, bcol, bb_padding, crop_amounts); %#ok<ASGLU>
+            if any(bb_rel>1) || any(bb_rel<=0) || bb_rel(2)>0.15 % invalid cropping - retry after prolonged pause
+                pause(0.15);  % avoid unintended cropping (issues #350, #351)
+                [A, bcol] = print2array(fig, 1, renderer);
+                [aa, aa, aa, bb_rel] = crop_borders(A, bcol, bb_padding, crop_amounts); %#ok<ASGLU>
+            end
         end
         bb_rel(bb_rel>1) = 1;  % ignore invalid values
         bb_rel(bb_rel<0) = 1;  % ignore invalid values (fix issue #356)
@@ -673,6 +687,26 @@ function print2eps(name, fig, export_options, varargin)
     read_write_entire_textfile(name, fstrm);
 
     drawnow; pause(0.01);
+end
+
+function A = eps2array(fstrm)
+    % Render the EPS contents with Ghostscript (2 px per pt) to an RGB
+    % image of its bounding box; empty if Ghostscript fails. Antialiased
+    % like the figure bitmap: flat-coloured text that touches the image
+    % border would otherwise be taken as background by crop_borders
+    A = [];
+    tmp_eps = [tempname '.eps'];
+    tmp_png = [tempname '.png'];
+    try
+        read_write_entire_textfile(tmp_eps, fstrm);
+        cmd = sprintf('-q -dNOPAUSE -dBATCH -dSAFER -dEPSCrop -sDEVICE=png16m -r144 -dTextAlphaBits=4 -dGraphicsAlphaBits=4 -sOutputFile="%s" "%s"', tmp_png, tmp_eps);
+        if ghostscript(cmd) == 0
+            A = imread(tmp_png);
+        end
+    catch
+    end
+    try delete(tmp_eps); catch, end
+    try delete(tmp_png); catch, end
 end
 
 function [StoredColors, fstrm, foundFlags] = eps_maintainAlpha(fig, fstrm, StoredColors)
